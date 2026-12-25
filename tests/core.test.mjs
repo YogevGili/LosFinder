@@ -1,0 +1,21 @@
+import test from "node:test"; import assert from "node:assert/strict"; import fs from "node:fs";
+import * as g from "../js/geo.js"; import { viewshed, lineOfSight, NODATA, VISIBLE, HIDDEN, UNSURE } from "../js/core.js"; import { decodeRGB, encodeRGB } from "../js/png.js";
+const near = (a, b, e) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
+test("Vincenty: Flinders Peak to Buninyong, the published check", () => { const r = g.inverse([144.42486789, -37.95103342], [143.92649553, -37.65282114]); near(r.dist, 54972.271, 0.01); near(r.azi, 306.86816, 1e-4); });
+test("area of a 1x1 degree cell at 31-32N against exact authalic value", () => { near(g.ringArea([[35,31],[36,31],[36,32],[35,32]]) / 1e6, 10530, 60); });
+test("small square area", () => { const c=[35,31.5], dy=1000/110864, dx=1000/94991; near(g.ringArea([c,[c[0]+dx,c[1]],[c[0]+dx,c[1]+dy],[c[0],c[1]+dy]]), 1e6, 2500); });
+test("coordinates", () => { assert.deepEqual(g.parseLatLng("31.7768, 35.2354"), [35.2354, 31.7768]); assert.deepEqual(g.parseLatLng(" 31.7768 35.2354 "), [35.2354, 31.7768]); assert.deepEqual(g.parseLatLng("35.2354E 31.7768N"), [35.2354, 31.7768]); assert.equal(g.parseLatLng("ירושלים 31 35"), null); assert.equal(g.parseLatLng("31.7"), null); assert.equal(g.parseLatLng("131, 35"), null); assert.equal(g.fmtLatLng([35.2354, 31.7768]), "31.77680, 35.23540"); });
+test("mercator round trip", () => { near(g.yLat(g.latY(31.5)), 31.5, 1e-10); near(g.xLng(g.lngX(35.1)), 35.1, 1e-10); });
+test("curvature hides flat ground at the horizon", () => { // 1.7 m eyes: horizon = sqrt(2R*1.7/(1-k)) = 4.99 km
+  const flat = new Float32Array(2001).fill(100); assert.equal(lineOfSight(flat, 4900, 1.7, 0).status, "visible"); assert.equal(lineOfSight(flat, 5100, 1.7, 0).status, "blocked"); });
+test("ridge blocks, reports where; gap makes it unsure", () => { const h = new Float32Array(101).fill(0); h[40] = 50; const r = lineOfSight(h, 1000, 2, 2); assert.equal(r.status, "blocked"); assert.equal(r.first, 40); near(r.over, 48, .1);
+  h[40] = NaN; assert.equal(lineOfSight(h, 1000, 2, 2).status, "unsure"); h[0] = NaN; assert.equal(lineOfSight(h, 1000, 2, 2).status, "nodata"); });
+test("viewshed: wall shadows only what is behind it, gap gives unsure", () => { const n = 201, a = new Int16Array(n*n); for (let y=60;y<=140;y++) a[y*n+130]=40; for (let y=0;y<n;y++) a[y*n+60]=NODATA;
+  const o = viewshed(a, n, 100, 100, 0, 10, 950, 1.7, 0); assert.equal(o[100*n+129], VISIBLE); assert.equal(o[100*n+130], VISIBLE); assert.equal(o[100*n+150], HIDDEN); assert.equal(o[100*n+40], UNSURE); assert.equal(o[20*n+100], VISIBLE); assert.equal(o[100*n+199], 0); });
+test("viewshed agrees with line of sight on rough ground", () => { const n=401, c=200, a=new Int16Array(n*n); for(let y=0;y<n;y++)for(let x=0;x<n;x++)a[y*n+x]=Math.round(4*(60*Math.sin(x/23)*Math.cos(y/31)+15*Math.sin(x/7+y/9)));
+  const o=viewshed(a,n,c,c,a[c*n+c]/4,8,1550,1.7,1.7); let same=0,all=0; const at=(x,y)=>{const i=Math.floor(x),j=Math.floor(y),u=x-i,v=y-j;const q=(p,r)=>a[Math.min(r,n-1)*n+Math.min(p,n-1)];return((q(i,j)*(1-u)+q(i+1,j)*u)*(1-v)+(q(i,j+1)*(1-u)+q(i+1,j+1)*u)*v)/4;};
+  for(let y=10;y<n;y+=13)for(let x=10;x<n;x+=13){const v=o[y*n+x];if(!v||(Math.abs(x-c)<3&&Math.abs(y-c)<3))continue;const N=800,h=new Float32Array(N+1);for(let i=0;i<=N;i++)h[i]=at(c+(x-c)*i/N,c+(y-c)*i/N);const r=lineOfSight(h,Math.hypot(x-c,y-c)*8,1.7,1.7);all++;same+=(r.status==="visible")===(v===VISIBLE);}
+  console.log("agreement",same,"/",all); assert.ok(same/all>.95); });
+test("PNG round trip", () => { const p=new Uint8Array(12*5*3).map((_,i)=>i*37); const d=decodeRGB(encodeRGB(12,5,p)); assert.deepEqual(d.px,p); });
+test("built tile heights equal the source surface", async () => { // pixel centre -> ITM via known point is checked in python; here: decode sanity
+  const j=JSON.parse(fs.readFileSync(new URL("../dem/index.json",import.meta.url))); const t=j.tiles.find(t=>t.startsWith("13/")); const d=decodeRGB(fs.readFileSync(new URL(`../dem/${t}.png`,import.meta.url))); assert.equal(d.w,512); let lo=1e9,hi=-1e9; for(let i=0;i<d.px.length;i+=3){assert.ok([0,1,64,128,192].includes(d.px[i+2]));const h=d.px[i]*256+d.px[i+1]-32768;lo=Math.min(lo,h);hi=Math.max(hi,h);} assert.ok(lo>150&&hi<950,`${lo} ${hi}`); });

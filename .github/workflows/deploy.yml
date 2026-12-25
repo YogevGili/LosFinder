@@ -1,0 +1,33 @@
+name: Build heights and publish
+on: { push: { branches: [main] }, workflow_dispatch: {} }
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: pages, cancel-in-progress: true }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: { name: github-pages, url: "${{ steps.pages.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: dem
+        with: { path: dem, key: "dem-v1-${{ hashFiles('tools/build_dem.py') }}" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Download the 10 m model once and cut it into tiles
+        if: steps.dem.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 4 --retry-delay 10 -o /tmp/dem.tif https://omap.org.il/download/israel-dem-10m-itm.tif
+          pip install -q rasterio scipy numpy pillow
+          python tools/build_dem.py /tmp/dem.tif dem
+          test "$(find dem -name '*.png' | wc -l)" -gt 1000
+      - name: Assemble the site
+        run: |
+          mkdir site && cp -r index.html app.css manifest.webmanifest sw.js js vendor icons dem site/
+          sed -i "s/__BUILD__/${GITHUB_SHA::10}/" site/sw.js
+          du -sh site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: pages
+        uses: actions/deploy-pages@v4
