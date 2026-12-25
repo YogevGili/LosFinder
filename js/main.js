@@ -54,7 +54,7 @@ map.once("style.load", () => {
   for (const n of ["ring", "saved", "draft", "gps"]) map.addSource(n, { type: "geojson", data: FC([]) });
   const col = ["get", "color"], on = (t) => ["==", ["geometry-type"], t];
   map.addLayer({ id: "ring", type: "line", source: "ring", paint: { "line-color": "#fff", "line-width": 1.6, "line-dasharray": [3, 2] } });
-  map.addLayer({ id: "gps-a", type: "fill", source: "gps", paint: { "fill-color": "#1769e0", "fill-opacity": .16 } });
+  map.addLayer({ id: "gps-a", type: "fill", source: "gps", paint: { "fill-color": "#0a66ff", "fill-opacity": .14, "fill-outline-color": "#0a66ff" } });
   map.addLayer({ id: "s-fill", type: "fill", source: "saved", filter: on("Polygon"), paint: { "fill-color": col, "fill-opacity": .22 } });
   map.addLayer({ id: "s-case", type: "line", source: "saved", filter: ["!=", ["geometry-type"], "Point"], layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": "#101613", "line-opacity": .55, "line-width": 5.5 } });
   map.addLayer({ id: "s-line", type: "line", source: "saved", filter: ["!=", ["geometry-type"], "Point"], layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": col, "line-width": 3 } });
@@ -287,14 +287,25 @@ async function removeArea(a) {
 // ---------- gps ----------
 const gps = { id: null, follow: false, pos: null, mark: null, want: null };
 const gpsBtn = () => { $("#gps").dataset.s = gps.id == null ? "" : !gps.pos ? "wait" : gps.follow ? "follow" : "on"; };
+// Heading from the phone's compass. iOS asks for permission, and only straight after a tap.
+function compass() {
+  const O = window.DeviceOrientationEvent; if (!O || gps.comp) return;
+  const on = () => { if (gps.comp) return; gps.comp = true; addEventListener("deviceorientation", (e) => {
+    if (!(e.webkitCompassHeading >= 0) || e.webkitCompassAccuracy < 0) return;
+    gps.dir = (e.webkitCompassHeading + (screen.orientation?.angle ?? window.orientation ?? 0) + 360) % 360;
+    if (!gps.raf) gps.raf = requestAnimationFrame(() => { gps.raf = 0; aim(); });
+  }); };
+  if (O.requestPermission) O.requestPermission().then((r) => r === "granted" ? on() : toast("בלי הרשאת תנועה וכיוון אי אפשר להציג לאן אתה מסתכל.", 5000)).catch(() => {}); else on();
+}
+function aim() { if (gps.mark && gps.dir != null) { gps.mark.setRotation(gps.dir); gps.mark.getElement().classList.add("dir"); } }
 function startGps() {
   if (!navigator.geolocation) return toast("המכשיר לא מספק מיקום.");
   gps.follow = true;
-  const O = window.DeviceOrientationEvent; if (O && !gps.comp) { gps.comp = true; const on = () => addEventListener("deviceorientation", (e) => { if (e.webkitCompassHeading >= 0 && gps.mark) { gps.mark.setRotation(e.webkitCompassHeading); gps.mark.getElement().firstChild.hidden = false; } }); O.requestPermission ? O.requestPermission().then((r) => r === "granted" && on()).catch(() => {}) : on(); }
+  compass();
   if (gps.id != null) { if (gps.pos) center(); return gpsBtn(); }
   gps.id = navigator.geolocation.watchPosition(({ coords: c }) => {
     const first = !gps.pos; gps.pos = [c.longitude, c.latitude]; gps.acc = c.accuracy;
-    if (!gps.mark) { const e = document.createElement("div"); e.className = "me"; e.innerHTML = "<i hidden></i>"; gps.mark = new ml.Marker({ element: e, rotationAlignment: "map" }).setLngLat(gps.pos).addTo(map); } else gps.mark.setLngLat(gps.pos);
+    if (!gps.mark) { const e = document.createElement("div"); e.className = "me"; e.innerHTML = '<svg class="arrow" viewBox="0 0 56 56"><path d="M28 5 46 47 28 38 10 47z"/></svg><svg class="spot" viewBox="0 0 56 56"><circle cx="28" cy="28" r="11"/></svg>'; gps.mark = new ml.Marker({ element: e, rotationAlignment: "map", pitchAlignment: "viewport", opacityWhenCovered: "1" }).setLngLat(gps.pos).addTo(map); aim(); } else gps.mark.setLngLat(gps.pos);
     if (ready) setSrc("gps", [feat("Polygon", [G.circle(gps.pos, c.accuracy)])]);
     if (gps.want) { const w = gps.want; gps.want = null; w(); } if (gps.follow) center(first); if (first) toast(`דיוק המיקום: כ-${Math.round(c.accuracy)} מ'`); gpsBtn();
   }, (e) => { gps.want = null; if (e.code === 1) { stopGps(); toast("אין הרשאת מיקום. אפשר לאשר בהגדרות iOS, פרטיות, שירותי מיקום.", 6000); } else if (!gps.pos) toast("מחפש מיקום…"); }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
