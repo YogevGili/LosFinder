@@ -54,6 +54,20 @@ export function lineOfSight(hs, dist, obs, tgt) {
   return { status: first >= 0 ? "blocked" : gap ? "unsure" : "visible", first, worst, over, clear, eye, end };
 }
 
+/** For every sample: can a target there be seen from the first one? */
+export function seenAlong(hs, dist, obs, tgt) {
+  const n = hs.length - 1, out = new Uint8Array(n + 1).fill(UNSURE);
+  if (Number.isNaN(hs[0])) return out;
+  const eye = hs[0] + obs; let best = -Infinity, gap = false; out[0] = VISIBLE;
+  for (let i = 1; i <= n; i++) {
+    if (Number.isNaN(hs[i])) { gap = true; continue; }
+    const d = i / n * dist, s = (hs[i] - drop(d) - eye) / d;
+    out[i] = s + tgt / d >= best ? (gap ? UNSURE : VISIBLE) : HIDDEN;
+    if (s > best) best = s;
+  }
+  return out;
+}
+
 export function climb(hs) {
   let up = 0, down = 0, ref = NaN, min = Infinity, max = -Infinity;
   for (const h of hs) {

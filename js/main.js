@@ -51,13 +51,14 @@ function show() {
 }
 map.on("error", (e) => { const m = String(e.error?.message || ""); if (e.sourceId === "sharp" && navigator.onLine && (/40[13]/.test(m) || [401, 403].includes(e.error?.status))) toast("ספק התצלומים דחה את המפתח. בדוק אותו בהגדרות."); });
 map.once("style.load", () => {
-  for (const n of ["ring", "saved", "draft", "gps"]) map.addSource(n, { type: "geojson", data: FC([]) });
+  for (const n of ["ring", "saved", "sight", "draft", "gps"]) map.addSource(n, { type: "geojson", data: FC([]) });
   const col = ["get", "color"], on = (t) => ["==", ["geometry-type"], t];
   map.addLayer({ id: "ring", type: "line", source: "ring", paint: { "line-color": "#fff", "line-width": 1.6, "line-dasharray": [3, 2] } });
   map.addLayer({ id: "gps-a", type: "fill", source: "gps", paint: { "fill-color": "#0a66ff", "fill-opacity": .14, "fill-outline-color": "#0a66ff" } });
   map.addLayer({ id: "s-fill", type: "fill", source: "saved", filter: on("Polygon"), paint: { "fill-color": col, "fill-opacity": .22 } });
   map.addLayer({ id: "s-case", type: "line", source: "saved", filter: ["!=", ["geometry-type"], "Point"], layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": "#101613", "line-opacity": .55, "line-width": 5.5 } });
   map.addLayer({ id: "s-line", type: "line", source: "saved", filter: ["!=", ["geometry-type"], "Point"], layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": col, "line-width": 3 } });
+  map.addLayer({ id: "s-sight", type: "line", source: "sight", paint: { "line-color": col, "line-width": 3.4 } });
   map.addLayer({ id: "s-pt", type: "circle", source: "saved", filter: on("Point"), paint: { "circle-radius": 7, "circle-color": col, "circle-stroke-color": "#fff", "circle-stroke-width": 2.5 } });
   map.addLayer({ id: "s-name", type: "symbol", source: "saved", layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 13, "text-offset": [0, 1.2], "text-anchor": "top" }, paint: { "text-color": "#fff", "text-halo-color": "#101613", "text-halo-width": 1.8 } });
   map.addLayer({ id: "d-fill", type: "fill", source: "draft", filter: on("Polygon"), paint: { "fill-color": "#ff6a3d", "fill-opacity": .2 } });
@@ -66,11 +67,41 @@ map.once("style.load", () => {
   ready = true; sharp(); show(); drawSaved();
 });
 map.on("moveend", () => { const c = map.getCenter(); S.view = { c: [c.lng, c.lat], z: map.getZoom(), b: map.getBearing() }; save(); if (panel === "offline" && !busy) estimate(); });
-map.on("rotate", () => { $("#north svg").style.transform = `rotate(${-map.getBearing()}deg)`; });
+map.on("rotate", () => { Object.values(dist).flat().forEach(tilt); $("#north svg").style.transform = `rotate(${-map.getBearing()}deg)`; });
 map.on("dragstart", () => { if (gps.follow) { gps.follow = false; gpsBtn(); } });
 
+// Distance labels along line segments. HTML markers, because map text layers reverse Hebrew.
+const dist = { saved: [], draft: [] };
+function tilt({ m, angle }) {
+  const d = ((angle - map.getBearing()) % 180 + 270) % 180 - 90, t = d * G.D2R; // never upside down
+  m.setRotation(d); m.setOffset([Math.sin(t) * 15, -Math.cos(t) * 15]);
+}
+function labelLines(key, lines) {
+  dist[key].forEach((x) => x.m.remove());
+  dist[key] = lines.flatMap((c) => c.slice(1).map((b, i) => {
+    const a = c[i], e = document.createElement("div");
+    e.className = "seg-len"; e.innerHTML = len(G.inverse(a, b).dist);
+    const x = { m: new ml.Marker({ element: e }).setLngLat([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]).addTo(map),
+      angle: Math.atan2(G.latY(b[1]) - G.latY(a[1]), G.lngX(b[0]) - G.lngX(a[0])) / G.D2R };
+    tilt(x); return x;
+  }));
+}
+// Green where seen from the segment's first point, red where hidden, yellow where unknown.
+const SIGHT = ["", "#ff4a3a", "#2bd66e", "#ffbe1e"], sights = new Map();
+const sightArgs = (coords) => ({ coords, obs: S.obs, tgt: S.tgt });
+const sightFeats = (parts) => parts.map((x) => feat("LineString", x.line, { color: SIGHT[x.v] }));
+function savedSight(coords) {
+  const args = sightArgs(coords), k = JSON.stringify(args);
+  if (!sights.has(k)) {
+    sights.set(k, []);
+    run("sight", args).then((r) => { sights.set(k, sightFeats(r)); drawSaved(); }, () => sights.delete(k));
+  }
+  return sights.get(k);
+}
 function drawSaved() {
   if (!ready) return;
+  const lines = S.features.filter((f) => f.type === "line" && layerOf(f.layer).on && f.id !== T.edit).map((f) => f.coords);
+  labelLines("saved", lines); setSrc("sight", lines.flatMap(savedSight));
   setSrc("saved", S.features.filter((f) => layerOf(f.layer).on && f.id !== T.edit).map((f) => feat(f.type === "point" ? "Point" : f.type === "line" ? "LineString" : "Polygon", f.type === "point" ? f.coords[0] : f.type === "line" ? f.coords : [[...f.coords, f.coords[0]]], { id: f.id, name: f.name, color: layerOf(f.layer).color })));
 }
 
@@ -82,7 +113,7 @@ const HINT = { coord: "לחץ על המפה, או הקלד נ.צ.", point: "לח
 
 function clear() {
   T.tok++; T.pts = []; T.res = null; T.err = null; T.wait = false; T.marks.forEach((m) => m.remove()); T.marks = []; scrub?.remove(); scrub = null;
-  if (ready) { setSrc("draft", []); setSrc("ring", []); if (map.getLayer("view")) map.removeLayer("view"); if (map.getSource("view")) map.removeSource("view"); }
+  if (ready) { labelLines("draft", []); setSrc("draft", []); setSrc("ring", []); if (map.getLayer("view")) map.removeLayer("view"); if (map.getSource("view")) map.removeSource("view"); }
   if (T.url) { URL.revokeObjectURL(T.url); T.url = null; }
   if (T.edit) { T.edit = null; drawSaved(); }
 }
@@ -107,10 +138,12 @@ function sync() { T.marks.forEach((m) => m.remove()); T.marks = T.pts.map((_, i)
 function draft() {
   const p = T.pts, f = [];
   if (T.mode === "poly" && p.length > 2) f.push(feat("Polygon", [[...p, p[0]]]));
-  else if (p.length > 1 && T.mode === "los" && T.res?.d && !T.wait) {
-    const r = T.res, c = r.status === "blocked" ? "#ff4a3a" : r.status === "unsure" ? "#ffbe1e" : "#2bd66e";
-    if (r.firstAt) f.push(feat("LineString", [p[0], r.firstAt.p], { color: "#2bd66e" }), feat("LineString", [r.firstAt.p, p[1]], { color: c })); else f.push(feat("LineString", p, { color: c }));
-  } else if (p.length > 1) f.push(feat("LineString", p));
+  else if (p.length > 1) {
+    const r = T.res;
+    if (r?.sight && !T.wait && r.sightOf === JSON.stringify(p)) f.push(...sightFeats(r.sight));
+    else f.push(feat("LineString", p));
+  }
+  labelLines("draft", (T.mode === "line" || T.mode === "los") && p.length > 1 ? [p] : []);
   setSrc("draft", f); setSrc("ring", T.mode === "view" && p[0] ? [feat("LineString", G.circle(p[0], S.radius))] : []);
 }
 function put(p) {
@@ -129,6 +162,7 @@ async function compute() {
     else if (m === "poly") r = { area: G.ringArea(p), per: G.pathLength([...p, p[0]]) };
     else if (m === "los") r = await run("los", { a: p[0], b: p[1], obs: S.obs, tgt: S.tgt });
     else { onProg = (f) => { const e = $("#prog"); if (e) e.value = f; }; r = await run("viewshed", { p: p[0], radius: S.radius, obs: S.obs, tgt: S.tgt }); }
+    if (m === "line" || m === "los") { const of = JSON.stringify(p); r.sight = await run("sight", sightArgs(p)); r.sightOf = of; }
     if (tok !== T.tok) return; T.res = r;
     if (m === "view" && r.png) {
       if (T.url) URL.revokeObjectURL(T.url); T.url = URL.createObjectURL(new Blob([r.png], { type: "image/png" })); r.png = null;
@@ -357,7 +391,7 @@ sheet.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id 
 sheet.addEventListener("input", (e) => { if (e.target.id === "radius") { S.radius = e.target.value * 1000; $("#rv").innerHTML = rad(S.radius); draft(); } if (e.target.id === "name") T.name = e.target.value; });
 sheet.addEventListener("change", (e) => {
   const t = e.target, v = t.value;
-  if (t.id === "obs" || t.id === "tgt") { const n = parseFloat(v); S[t.id] = Number.isFinite(n) ? Math.max(0, Math.min(5000, n)) : 1.7; t.value = S[t.id]; save(); if (T.pts.length) compute(); }
+  if (t.id === "obs" || t.id === "tgt") { const n = parseFloat(v); S[t.id] = Number.isFinite(n) ? Math.max(0, Math.min(5000, n)) : 1.7; t.value = S[t.id]; save(); drawSaved(); if (T.pts.length) compute(); }
   else if (t.id === "radius") { save(); if (T.pts.length) compute(); }
   else if (t.id === "layer") { S.active = v; save(); } else if (t.id === "labels") { S.labels = t.checked; save(); show(); }
   else if (t.id === "iname") { item().name = v.trim() || item().name; save(); drawSaved(); render(); } else if (t.id === "ilayer") { item().layer = v; save(); drawSaved(); }

@@ -1,5 +1,5 @@
 import { lngX, latY, xLng, yLat, metersPerWorld, inverse } from "./geo.js";
-import { NODATA, viewshed, lineOfSight, climb } from "./core.js";
+import { NODATA, viewshed, lineOfSight, climb, seenAlong } from "./core.js";
 import { decodeRGB, encodeIndexed } from "./png.js";
 import { load, DEM_MAX as Z } from "./tiles.js";
 const TS = 512, WORLD = 2 ** Z * TS, cache = new Map();
@@ -48,6 +48,15 @@ const api = {
       base += seg[i];
     }
     return { d, h, pos, total, ...climb(h) };
+  },
+  async sight({ coords, obs, tgt }) {
+    const parts = [];
+    for (let s = 1; s < coords.length; s++) {
+      const a = coords[s - 1], b = coords[s], { dist } = inverse(a, b), n = Math.max(2, Math.min(20000, Math.ceil(dist / 4)));
+      const v = seenAlong(await along(a, b, n), dist, obs, tgt);
+      for (let i = 1, from = 0; i <= n; i++) if (i === n || v[i + 1] !== v[i]) { parts.push({ v: v[i], line: [lerp(a, b, from / n), lerp(a, b, i / n)] }); from = i; }
+    }
+    return parts;
   },
   async los({ a, b, obs, tgt }) {
     const { dist, azi } = inverse(a, b), n = Math.max(2, Math.min(20000, Math.ceil(dist / 4)));
